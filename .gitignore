@@ -1,0 +1,29 @@
+# Environment & Secret Credentials
+.env
+.env.local
+local_secret*
+local_secrate*
+*secret*
+*.db
+
+# Python caches & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+tests/__pycache__/
+
+# Logs & Runtime State
+bot.log
+*.log
+trader/state/
+trader/portfolio.json
+
+# Large Data & Historical CSVs
+data/market_data/*.csv
+*.csv
+
+# OS specific
+.DS_Store
+Thumbs.db

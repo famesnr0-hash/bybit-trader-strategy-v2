@@ -1,0 +1,44 @@
+services:
+  - type: web
+    name: bybit-trader-strategy-v2
+    env: python
+    region: frankfurt # Frankfurt, Germany to strictly avoid Bybit US IP ban
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python start.py
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: BYBIT_TESTNET
+        value: "False"
+      - key: BYBIT_DEMO
+        value: "True"
+      - key: DEFAULT_LEVERAGE
+        value: "5"
+      - key: MAX_CAPITAL_RISK_PERCENT
+        value: "2.0"
+      - key: MAX_RISK_DOLLARS
+        value: "15.0"
+      - key: DAILY_DRAWDOWN_LIMIT_PERCENT
+        value: "5.0"
+      - key: ATR_MULTIPLIER
+        value: "1.5"
+      - key: DYNAMIC_SCAN
+        value: "False"
+      - key: TRADING_SYMBOLS
+        value: "BTCUSDT,ETHUSDT,SOLUSDT,SUIUSDT,XAUUSDT"
+      - key: TIMEFRAME
+        value: "15"
+      - key: MARGIN_MODE
+        value: "isolated"
+      - key: BYBIT_API_KEY
+        sync: false
+      - key: BYBIT_API_SECRET
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: DATABASE_URL
+        sync: false
