@@ -47,7 +47,7 @@ app = FastAPI(title="Bybit Trading Bot Live Dashboard", docs_url=None, redoc_url
 # SECURE PASSWORD AUTHENTICATION CONFIGURATION
 # ---------------------------------------------------------------------------
 DASHBOARD_USERNAME = os.getenv("DASHBOARD_USERNAME", "admin").strip()
-DASHBOARD_PASSWORD = os.getenv("DASHBOARD_PASSWORD", "").strip()
+DASHBOARD_PASSWORD = os.getenv("DASHBOARD_PASSWORD", os.getenv("APP_PASSWORD", "Admin12345!")).strip()
 AUTH_SECRET = os.getenv("AUTH_SECRET", os.getenv("AUTH_SALT", "bybit_terminal_auth_secret_key_2026")).strip()
 SESSION_MAX_AGE_SECONDS = 7 * 24 * 3600  # 7 days
 
