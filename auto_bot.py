@@ -362,7 +362,11 @@ class AutonomousTradingBot:
                 continue
 
             if not entry_eval.get("triggered", False):
-                self.logger.info(f"    - {symbol}: No trigger (Price: {entry_eval.get('price')}, RSI: {entry_eval.get('rsi', 0):.1f})")
+                reason_str = entry_eval.get("reason", "")
+                if "Flat Market Guard" in reason_str:
+                    self.logger.info(f"    - {symbol} [FLAT MARKET GUARD]: {reason_str}")
+                else:
+                    self.logger.info(f"    - {symbol}: No trigger (Price: {entry_eval.get('price')}, RSI: {entry_eval.get('rsi', 0):.1f})")
                 continue
 
             # Setup Triggered on Confirmed Closed Candle!

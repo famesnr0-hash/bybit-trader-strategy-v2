@@ -21,8 +21,13 @@ import json
 import logging
 from datetime import datetime, timezone
 import pandas as pd
-import ta
+import numpy as np
 from dotenv import load_dotenv
+
+try:
+    import ta
+except ImportError:
+    ta = None
 
 # Try importing pybit
 try:
@@ -72,11 +77,37 @@ class BybitEntryDetector:
         df["start"] = pd.to_numeric(df["start"])
         df["datetime"] = pd.to_datetime(df["start"], unit="ms", utc=True)
 
-        # Technical Indicators
-        df["ema20"] = ta.trend.EMAIndicator(df["close"], window=20).ema_indicator()
-        df["ema50"] = ta.trend.EMAIndicator(df["close"], window=50).ema_indicator()
-        df["rsi14"] = ta.momentum.RSIIndicator(df["close"], window=14).rsi()
-        df["atr14"] = ta.volatility.AverageTrueRange(df["high"], df["low"], df["close"], window=14).average_true_range()
+        # Technical Indicators (with pure pandas/numpy fallback)
+        if ta is not None:
+            df["ema20"] = ta.trend.EMAIndicator(df["close"], window=20).ema_indicator()
+            df["ema50"] = ta.trend.EMAIndicator(df["close"], window=50).ema_indicator()
+            df["rsi14"] = ta.momentum.RSIIndicator(df["close"], window=14).rsi()
+            df["atr14"] = ta.volatility.AverageTrueRange(df["high"], df["low"], df["close"], window=14).average_true_range()
+            try:
+                df["adx14"] = ta.trend.ADXIndicator(high=df["high"], low=df["low"], close=df["close"], window=14).adx()
+            except Exception:
+                df["adx14"] = 25.0
+        else:
+            df["ema20"] = df["close"].ewm(span=20, adjust=False).mean()
+            df["ema50"] = df["close"].ewm(span=50, adjust=False).mean()
+            delta = df["close"].diff()
+            gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False).mean()
+            loss = (-delta.clip(upper=0)).ewm(alpha=1/14, adjust=False).mean()
+            df["rsi14"] = 100 - (100 / (1 + (gain / (loss + 1e-9))))
+            tr = pd.concat([df["high"] - df["low"], (df["high"] - df["close"].shift(1)).abs(), (df["low"] - df["close"].shift(1)).abs()], axis=1).max(axis=1)
+            df["atr14"] = tr.rolling(window=14).mean()
+
+            # Pure Wilder's ADX14 calculation
+            up = df["high"] - df["high"].shift(1)
+            dn = df["low"].shift(1) - df["low"]
+            pos_dm = np.where((up > dn) & (up > 0), up, 0.0)
+            neg_dm = np.where((dn > up) & (dn > 0), dn, 0.0)
+            tr_s = tr.ewm(alpha=1/14, adjust=False).mean()
+            pos_di = 100.0 * (pd.Series(pos_dm, index=df.index).ewm(alpha=1/14, adjust=False).mean() / (tr_s + 1e-9))
+            neg_di = 100.0 * (pd.Series(neg_dm, index=df.index).ewm(alpha=1/14, adjust=False).mean() / (tr_s + 1e-9))
+            dx = 100.0 * ((pos_di - neg_di).abs() / (pos_di + neg_di + 1e-9))
+            df["adx14"] = dx.ewm(alpha=1/14, adjust=False).mean()
+
         df["high20"] = df["high"].rolling(window=20).max()
         df["low20"] = df["low"].rolling(window=20).min()
         df["vol_ma20"] = df["volume"].rolling(window=20).mean()
@@ -111,6 +142,40 @@ class BybitEntryDetector:
         live_price = float(df.iloc[-1]["close"])
         current_price = live_price
         atr = float(c["atr14"]) if not pd.isna(c["atr14"]) else 0.0
+        adx = float(c.get("adx14", 25.0)) if not pd.isna(c.get("adx14")) else 25.0
+        ema_spread_pct = abs(float(c["ema20"]) - float(c["ema50"])) / float(c["ema50"]) * 100.0 if float(c["ema50"]) > 0 else 1.0
+
+        # ----------------------------------------------------
+        # V2 QUANT GUARD: Flat Market & Dead Chop Filter
+        # ----------------------------------------------------
+        # Rule 1: If ADX < 20.0, trend momentum is absent (Dead Horizontal Chop).
+        # Entering trades in low ADX creates repetitive false breakouts & stop-outs.
+        if adx < 20.0:
+            return {
+                "triggered": False,
+                "symbol": symbol,
+                "status": "chop_filter_halted",
+                "price": current_price,
+                "rsi": float(c["rsi14"]),
+                "adx": adx,
+                "reason": f"Flat Market Guard: ADX ({adx:.1f}) < 20.0 indicates dead sideways chop. Trading halted.",
+                "candle_time": str(closed_candle_time),
+                "candle_start": closed_candle_start,
+            }
+
+        # Rule 2: If EMA20 and EMA50 are intertwined (< 0.12% spread), moving averages are flat.
+        if ema_spread_pct < 0.12:
+            return {
+                "triggered": False,
+                "symbol": symbol,
+                "status": "ema_flat_halted",
+                "price": current_price,
+                "rsi": float(c["rsi14"]),
+                "adx": adx,
+                "reason": f"Flat Market Guard: EMA spread ({ema_spread_pct:.2f}%) < 0.12%. Market moving horizontally.",
+                "candle_time": str(closed_candle_time),
+                "candle_start": closed_candle_start,
+            }
 
         signals = []
 
@@ -135,13 +200,13 @@ class BybitEntryDetector:
                         "confidence": 0.80
                     })
 
-            # 3. 20-Period Breakout (Trend-Aligned Only)
+            # 3. 20-Period Breakout (Trend-Aligned Only - Banned in Weak Trends to Avoid Traps)
             vol_ok = c["volume"] > 1.1 * c["vol_ma20"] if c["vol_ma20"] > 0 else True
-            if c["close"] > p["high20"] and vol_ok and c["ema20"] > c["ema50"]:
+            if c["close"] > p["high20"] and vol_ok and c["ema20"] > c["ema50"] and adx >= 25.0:
                 signals.append({
                     "direction": "LONG",
                     "setup": "bull_breakout_20",
-                    "reason": f"Price closed above 20-bar high {p['high20']:.2f} in uptrend",
+                    "reason": f"Price closed above 20-bar high {p['high20']:.2f} with strong ADX {adx:.1f}",
                     "confidence": 0.75
                 })
 
@@ -175,13 +240,13 @@ class BybitEntryDetector:
                         "confidence": 0.80
                     })
 
-            # 3. 20-Period Breakdown (Trend-Aligned Only)
+            # 3. 20-Period Breakdown (Trend-Aligned Only - Banned in Weak Trends to Avoid Traps)
             vol_ok = c["volume"] > 1.1 * c["vol_ma20"] if c["vol_ma20"] > 0 else True
-            if c["close"] < p["low20"] and vol_ok and c["ema20"] < c["ema50"]:
+            if c["close"] < p["low20"] and vol_ok and c["ema20"] < c["ema50"] and adx >= 25.0:
                 signals.append({
                     "direction": "SHORT",
                     "setup": "bear_breakdown_20",
-                    "reason": f"Price closed below 20-bar low {p['low20']:.2f} in downtrend",
+                    "reason": f"Price closed below 20-bar low {p['low20']:.2f} with strong ADX {adx:.1f}",
                     "confidence": 0.75
                 })
 
