@@ -164,15 +164,15 @@ class AutonomousTradingBot:
 
             # Fetch ATR to calculate dynamic 1.0 ATR trailing cushion
             try:
-                klines_data = self.scanner.get_recent_klines(symbol, interval=self.timeframe, limit=25)
-                highs = [float(k[2]) for k in klines_data]
-                lows = [float(k[3]) for k in klines_data]
-                closes = [float(k[4]) for k in klines_data]
+                df_ohlcv = self.scanner.fetch_ohlcv(symbol, interval=self.timeframe, limit=30)
+                highs = df_ohlcv["high"].tolist()
+                lows = df_ohlcv["low"].tolist()
+                closes = df_ohlcv["close"].tolist()
                 trs = [max(h - l, abs(h - c_prev), abs(l - c_prev)) for h, l, c_prev in zip(highs[1:], lows[1:], closes[:-1])]
-                atr = sum(trs[-14:]) / len(trs[-14:]) if len(trs) >= 14 else (mark * 0.01)
+                atr = sum(trs[-14:]) / len(trs[-14:]) if len(trs) >= 14 else (mark * 0.005)
             except Exception as e:
                 self.logger.warning(f"Could not calculate ATR for {symbol}: {e}")
-                atr = mark * 0.01
+                atr = mark * 0.005
 
             one_r = 1.5 * atr
 
