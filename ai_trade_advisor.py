@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""AI Trade Management Advisor (Shadow Mode).
+"""AI Trade Management Advisor (Active Execution Engine for V2).
 
 Evaluates open Bybit Futures positions using a trained lightweight XGBoost policy.
-Runs in PURE READ-ONLY mode:
+Supports Active Execution Mode in Strategy V2:
 - Predicts optimal management action: HOLD, MOVE_SL_TO_BE, TAKE_PARTIAL, EARLY_EXIT
-- Sends Telegram advisory alerts when an action is recommended
+- Executes high-confidence SL-to-Breakeven, 50% Partial Profit, and Early Reversal Cuts
+- Sends Telegram alerts when an action is recommended or executed
 - Displays real-time advisory cards on the Web Dashboard
-- NEVER modifies or executes live orders (Zero risk).
 """
 
 import os
@@ -34,27 +34,40 @@ ACTION_SHORT = {
 }
 
 _model = None
+_model_type = None  # "sklearn" or "booster"
 _last_advice = {}  # {symbol: {"action_id": int, "action_name": str, "timestamp": float}}
+_partial_taken_symbols = set()
 
 
 def _load_model():
-    global _model
+    """Loads XGBoost trade manager model cleanly without requiring scikit-learn."""
+    global _model, _model_type
     if _model is not None:
         return _model
-    
+
     if os.path.exists(MODEL_PATH):
         try:
             import xgboost as xgb
-            _model = xgb.XGBClassifier()
-            _model.load_model(MODEL_PATH)
-            logger.info(f"Loaded AI Trade Manager model from {MODEL_PATH}")
+            try:
+                clf = xgb.XGBClassifier()
+                clf.load_model(MODEL_PATH)
+                _model = clf
+                _model_type = "sklearn"
+                logger.info(f"Loaded AI Trade Manager XGBClassifier from {MODEL_PATH}")
+            except Exception:
+                booster = xgb.Booster()
+                booster.load_model(MODEL_PATH)
+                _model = booster
+                _model_type = "booster"
+                logger.info(f"Loaded AI Trade Manager XGBoost Booster (sklearn-free) from {MODEL_PATH}")
         except Exception as e:
             logger.warning(f"Could not load XGBoost model ({e}). Using expert rule fallback.")
             _model = None
+            _model_type = None
     return _model
 
 
-def compute_features(klines_list, entry_price: float, side_str: str):
+def compute_features(klines_list, entry_price: float, side_str: str, bars_held: int = 4):
     """Computes the 9 features matching the XGBoost training schema."""
     if not klines_list or len(klines_list) < 25:
         return None
@@ -115,7 +128,7 @@ def compute_features(klines_list, entry_price: float, side_str: str):
 
     features = {
         "cur_r": float(cur_r),
-        "bars_held": 4,  # default placeholder or updated dynamically
+        "bars_held": max(1, int(bars_held)),
         "rsi": float(latest["rsi"]) if not np.isnan(latest["rsi"]) else 50.0,
         "rsi_delta": float(latest["rsi_delta"]) if not np.isnan(latest["rsi_delta"]) else 0.0,
         "vol_ratio": float(latest["vol_ratio"]) if not np.isnan(latest["vol_ratio"]) else 1.0,
@@ -127,9 +140,9 @@ def compute_features(klines_list, entry_price: float, side_str: str):
     return features
 
 
-def evaluate_open_position(symbol: str, side_str: str, entry_price: float, current_price: float, klines_list: list = None):
+def evaluate_open_position(symbol: str, side_str: str, entry_price: float, current_price: float, klines_list: list = None, bars_held: int = 4):
     """Evaluates an active position and returns AI decision, confidence, and rationale."""
-    features = compute_features(klines_list, entry_price, side_str) if klines_list else None
+    features = compute_features(klines_list, entry_price, side_str, bars_held=bars_held) if klines_list else None
     
     if features is None:
         # Fallback based on basic R-multiple if klines not available
@@ -138,7 +151,7 @@ def evaluate_open_position(symbol: str, side_str: str, entry_price: float, curre
         cur_r = side * (current_price - entry_price) / max(1.5 * est_atr, 1e-5)
         features = {
             "cur_r": float(cur_r),
-            "bars_held": 3,
+            "bars_held": max(1, int(bars_held)),
             "rsi": 50.0,
             "rsi_delta": 0.0,
             "vol_ratio": 1.0,
@@ -153,8 +166,14 @@ def evaluate_open_position(symbol: str, side_str: str, entry_price: float, curre
     
     if model is not None:
         feature_order = ["cur_r", "bars_held", "rsi", "rsi_delta", "vol_ratio", "upper_wick_ratio", "lower_wick_ratio", "ema_dist_atr", "side"]
-        sample = np.array([[features[k] for k in feature_order]])
-        probs = model.predict_proba(sample)[0]
+        sample = np.array([[features[k] for k in feature_order]], dtype=float)
+        if _model_type == "booster":
+            import xgboost as xgb
+            dmat = xgb.DMatrix(sample, feature_names=feature_order)
+            raw_probs = model.predict(dmat)[0]
+            probs = np.asarray(raw_probs, dtype=float)
+        else:
+            probs = model.predict_proba(sample)[0]
         action_id = int(np.argmax(probs))
         confidence = float(probs[action_id]) * 100
         inference_mode = "xgboost"
@@ -216,8 +235,8 @@ def evaluate_open_position(symbol: str, side_str: str, entry_price: float, curre
     return result
 
 
-def check_and_notify_advisories(broker, send_telegram: bool = True):
-    """Scans all active open positions and triggers instant Telegram alert on advice change."""
+def check_and_notify_advisories(broker, send_telegram: bool = True, execute_actions: bool = False):
+    """Scans all active open positions, executes high-confidence AI actions if active, and alerts via Telegram."""
     try:
         positions = broker.get_positions()
     except Exception as e:
@@ -237,6 +256,9 @@ def check_and_notify_advisories(broker, send_telegram: bool = True):
         side = pos.get("side", "BUY")
         entry = float(pos.get("avgPrice", pos.get("entryPrice", 0.0)))
         mark = float(pos.get("markPrice", entry))
+        current_sl = float(pos.get("stopLoss", 0.0) or 0.0)
+        created_ms = int(pos.get("createdTime", 0) or 0)
+        bars_held = max(1, int((time.time() * 1000 - created_ms) / (15 * 60 * 1000))) if created_ms > 0 else 4
         
         # Fetch latest klines for feature extraction
         klines = []
@@ -246,40 +268,88 @@ def check_and_notify_advisories(broker, send_telegram: bool = True):
         except Exception:
             pass
             
-        adv = evaluate_open_position(sym, side, entry, mark, klines)
+        adv = evaluate_open_position(sym, side, entry, mark, klines, bars_held=bars_held)
+        executed_note = ""
+
+        # Active Execution Mode (Strategy V2)
+        if execute_actions and adv["action_id"] in (1, 2, 3):
+            aid = adv["action_id"]
+            conf = adv["confidence"]
+            cur_r = adv["cur_r"]
+            is_long = side.upper() in ("BUY", "LONG")
+
+            try:
+                if aid == 1 and conf >= 70.0 and cur_r >= 0.7:
+                    needs_be = (current_sl == 0.0) or (is_long and current_sl < entry) or (not is_long and current_sl > entry)
+                    if needs_be:
+                        res_be = broker.set_breakeven_or_trailing(sym, stop_loss=entry)
+                        if res_be.get("success"):
+                            executed_note = f"✅ EXECUTED: SL moved to Breakeven (${entry:,.4f})"
+                            logger.info(f"[V2 ACTIVE AI] {sym}: {executed_note}")
+
+                elif aid == 2 and conf >= 72.0 and cur_r >= 1.2 and sym not in _partial_taken_symbols:
+                    partial_qty = size * 0.5
+                    res_part = broker.close_position(sym, qty=partial_qty)
+                    if res_part.get("success"):
+                        _partial_taken_symbols.add(sym)
+                        # Also secure remaining 50% at breakeven
+                        needs_be = (current_sl == 0.0) or (is_long and current_sl < entry) or (not is_long and current_sl > entry)
+                        if needs_be:
+                            broker.set_breakeven_or_trailing(sym, stop_loss=entry)
+                        executed_note = f"✅ EXECUTED: Took 50% Partial Profit ({res_part.get('closedQty')}) & SL -> Breakeven"
+                        logger.info(f"[V2 ACTIVE AI] {sym}: {executed_note}")
+
+                elif aid == 3 and conf >= 72.0 and cur_r <= -0.5:
+                    res_exit = broker.close_position(sym)
+                    if res_exit.get("success"):
+                        executed_note = f"✅ EXECUTED: Early Reversal Exit ({res_exit.get('closedQty')}) at {cur_r:+.2f}R"
+                        logger.info(f"[V2 ACTIVE AI] {sym}: {executed_note}")
+            except Exception as exec_ex:
+                logger.warning(f"[V2 ACTIVE AI] Execution error for {sym}: {exec_ex}")
+
+        if executed_note:
+            adv["executed_note"] = executed_note
         advisories.append(adv)
         
-        # Check if we should alert via Telegram
-        # Trigger alert on critical actions (SL_TO_BE, TAKE_PARTIAL, EARLY_EXIT) when advice changes
+        # Trigger Telegram alert on critical actions when advice changes OR an execution occurred
         last_info = _last_advice.get(f"_alerted_{sym}", {})
         last_alerted_action = last_info.get("action_id", -1)
         
-        if adv["action_id"] in (1, 2, 3) and adv["action_id"] != last_alerted_action:
+        if adv["action_id"] in (1, 2, 3) and (adv["action_id"] != last_alerted_action or executed_note):
             if send_telegram:
                 try:
                     import telegram_reporter
                     emoji_map = {1: "🛡️", 2: "💰", 3: "🚨"}
                     action_tag = adv["action_short"]
+                    mode_badge = "ACTIVE AI EXECUTION — V2" if execute_actions else "SHADOW MODE"
+                    exec_line = f"\n⚡ <b>Action Status:</b> <code>{executed_note}</code>" if executed_note else (
+                        "\nℹ️ <i>Threshold guard held or already protected.</i>" if execute_actions else
+                        "\nℹ️ <i>Notice: Running in Shadow Mode (Pure Advisory, No live order touched).</i>"
+                    )
                     
                     msg = (
-                        f"{emoji_map.get(adv['action_id'], '🤖')} <b>[AI TRADE ADVISOR — SHADOW MODE]</b>\n\n"
+                        f"{emoji_map.get(adv['action_id'], '🤖')} <b>[AI TRADE MANAGER — {mode_badge}]</b>\n\n"
                         f"<b>Symbol:</b> #{sym} ({side.upper()})\n"
+                        f"<b>Model / Mode:</b> <code>{adv['inference_mode']}</code>\n"
                         f"<b>Recommendation:</b> <code>{adv['action_name']}</code>\n"
                         f"<b>AI Confidence:</b> <code>{adv['confidence']:.1f}%</code>\n"
                         f"<b>Current PnL:</b> <code>{adv['cur_r']:+.2f} R</code> (Entry: ${entry:,.2f} | Current: ${mark:,.2f})\n"
-                        f"<b>Signal Analysis:</b> <i>{adv['rationale']}</i>\n\n"
-                        f"ℹ️ <i>Notice: Running in Shadow Mode (Pure Advisory, No live order touched).</i>"
+                        f"<b>Signal Analysis:</b> <i>{adv['rationale']}</i>"
+                        f"{exec_line}"
                     )
                     telegram_reporter.send_message(msg)
-                    logger.info(f"Dispatched Shadow Mode Advisory Telegram alert for {sym}: {action_tag}")
+                    logger.info(f"Dispatched {mode_badge} Telegram alert for {sym}: {action_tag}")
                     _last_advice[f"_alerted_{sym}"] = {"action_id": adv["action_id"], "timestamp": time.time()}
                 except Exception as ex:
                     logger.warning(f"Could not send Telegram advisory: {ex}")
 
-    # Clean up alerted state for symbols that are now closed
+    # Clean up alerted/partial state for symbols that are now closed
     keys_to_del = [k for k in _last_advice.keys() if k.startswith("_alerted_") and k.replace("_alerted_", "") not in active_symbols]
     for k in keys_to_del:
         del _last_advice[k]
+    for sym_closed in list(_partial_taken_symbols):
+        if sym_closed not in active_symbols:
+            _partial_taken_symbols.discard(sym_closed)
         
     return advisories
 

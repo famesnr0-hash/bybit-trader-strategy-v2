@@ -102,7 +102,7 @@ def send_trade_alert(symbol: str, side: str, entry_price: float, sl: float, tp: 
         pass
 
     text = (
-        f"🚨 <b>নতুন ট্রেড নেওয়া হয়েছে</b>\n"
+        f"🚨 <b>[V2 ল্যাব] নতুন ট্রেড নেওয়া হয়েছে</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"🪙 <b>কয়েন:</b> #{symbol.upper()}\n"
         f"⚡ <b>অ্যাকশন:</b> {side_emoji}\n"
@@ -212,7 +212,7 @@ def send_hourly_report(
     pnl_sign = "🟢" if daily_pnl >= 0 else "🔴"
 
     text = (
-        f"⚡ <b>বাইবিট বট প্রতি ঘণ্টার আপডেট</b> [{now_str}]\n"
+        f"⚡ <b>[V2 ল্যাব] বাইবিট বট প্রতি ঘণ্টার আপডেট</b> [{now_str}]\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"💰 <b>বর্তমান ইকুইটি:</b> <code>${equity:,.2f} USDT</code> [{status_badge}]\n"
         f"📉 <b>পিক থেকে ড্রডাউন:</b> <code>{peak_dd_pct:.2f}% ({peak_dd_usd:+,.2f} USDT)</code>\n"

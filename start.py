@@ -140,7 +140,7 @@ def run_hourly_telegram_task():
                 daily_pnl=daily_pnl,
                 closed_trades_today=closed_today,
                 recent_closed=recent_closed,
-                peak_equity=1212.71,
+                peak_equity=1000.0,
                 ai_insight=ai_commentary,
             )
         except Exception as e:
@@ -151,9 +151,9 @@ def run_hourly_telegram_task():
     try:
         equity, wallet_bal, drawdown_pct, positions, daily_pnl, closed_today, recent_closed, prices = _fetch_live_metrics()
         telegram_reporter.send_message(
-            f"🚀 <b>Bybit Autonomous Bot Started! (Path 1 Lockdown)</b>\n"
+            f"🚀 <b>[V2 ল্যাব] Strategy V2 Bot Started! (Active AI + Gold Mandatory)</b>\n"
             f"💰 <b>Equity:</b> <code>${equity:,.2f} USDT</code>\n"
-            f"⛰️ <b>Peak (HWM):</b> <code>$1,212.71 USDT</code> (Drawdown: <code>{((equity - 1212.71)/1212.71)*100:.2f}%</code>)\n"
+            f"⛰️ <b>Baseline:</b> <code>$1,000.00 USDT</code> (Net: <code>{((equity - 1000.0)/1000.0)*100:+.2f}%</code>)\n"
             f"⚡ <b>Open Positions:</b> {len(positions)}"
         )
     except Exception as e:
@@ -166,8 +166,10 @@ def run_hourly_telegram_task():
 
 
 def run_ai_trade_advisor_loop():
-    """Runs AI Trade Advisor in Shadow Mode (Pure Read-Only)."""
-    print("[*] Starting AI Trade Advisor loop (Shadow Mode)...")
+    """Runs AI Trade Manager loop (Active Execution Mode in V2)."""
+    execute_actions = os.getenv("AI_ACTIVE_EXECUTION", "True").strip().lower() in ("true", "1", "yes")
+    mode_txt = "ACTIVE EXECUTION" if execute_actions else "SHADOW MODE"
+    print(f"[*] Starting AI Trade Manager loop ({mode_txt})...")
     time.sleep(20)  # Wait for broker init
     is_testnet = os.getenv("BYBIT_TESTNET", "False").strip().lower() in ("true", "1", "yes")
     is_demo = os.getenv("BYBIT_DEMO", "True").strip().lower() in ("true", "1", "yes")
@@ -183,7 +185,7 @@ def run_ai_trade_advisor_loop():
     while True:
         try:
             import ai_trade_advisor
-            ai_trade_advisor.check_and_notify_advisories(broker, send_telegram=True)
+            ai_trade_advisor.check_and_notify_advisories(broker, send_telegram=True, execute_actions=execute_actions)
         except Exception as e:
             print(f"[!] AI Trade Advisor loop error: {e}")
         time.sleep(45)
