@@ -147,10 +147,15 @@ class BybitEntryDetector:
 
         # ----------------------------------------------------
         # V2 QUANT GUARD: Flat Market & Dead Chop Filter
+        # (Calibrated separately for Gold XAUUSDT commodity vs Crypto)
         # ----------------------------------------------------
-        # Rule 1: If ADX < 20.0, trend momentum is absent (Dead Horizontal Chop).
-        # Entering trades in low ADX creates repetitive false breakouts & stop-outs.
-        if adx < 20.0:
+        is_gold = (symbol == "XAUUSDT")
+        min_adx = 15.0 if is_gold else 20.0
+        min_ema_spread = 0.03 if is_gold else 0.12
+        breakout_min_adx = 20.0 if is_gold else 25.0
+
+        # Rule 1: If ADX < min_adx, trend momentum is absent (Dead Horizontal Chop).
+        if adx < min_adx:
             return {
                 "triggered": False,
                 "symbol": symbol,
@@ -158,13 +163,13 @@ class BybitEntryDetector:
                 "price": current_price,
                 "rsi": float(c["rsi14"]),
                 "adx": adx,
-                "reason": f"Flat Market Guard: ADX ({adx:.1f}) < 20.0 indicates dead sideways chop. Trading halted.",
+                "reason": f"Flat Market Guard: ADX ({adx:.1f}) < {min_adx:.1f} indicates dead sideways chop. Trading halted.",
                 "candle_time": str(closed_candle_time),
                 "candle_start": closed_candle_start,
             }
 
-        # Rule 2: If EMA20 and EMA50 are intertwined (< 0.12% spread), moving averages are flat.
-        if ema_spread_pct < 0.12:
+        # Rule 2: If EMA20 and EMA50 are intertwined (< min_ema_spread), moving averages are flat.
+        if ema_spread_pct < min_ema_spread:
             return {
                 "triggered": False,
                 "symbol": symbol,
@@ -172,7 +177,7 @@ class BybitEntryDetector:
                 "price": current_price,
                 "rsi": float(c["rsi14"]),
                 "adx": adx,
-                "reason": f"Flat Market Guard: EMA spread ({ema_spread_pct:.2f}%) < 0.12%. Market moving horizontally.",
+                "reason": f"Flat Market Guard: EMA spread ({ema_spread_pct:.2f}%) < {min_ema_spread:.2f}%. Market moving horizontally.",
                 "candle_time": str(closed_candle_time),
                 "candle_start": closed_candle_start,
             }
@@ -202,7 +207,7 @@ class BybitEntryDetector:
 
             # 3. 20-Period Breakout (Trend-Aligned Only - Banned in Weak Trends to Avoid Traps)
             vol_ok = c["volume"] > 1.1 * c["vol_ma20"] if c["vol_ma20"] > 0 else True
-            if c["close"] > p["high20"] and vol_ok and c["ema20"] > c["ema50"] and adx >= 25.0:
+            if c["close"] > p["high20"] and vol_ok and c["ema20"] > c["ema50"] and adx >= breakout_min_adx:
                 signals.append({
                     "direction": "LONG",
                     "setup": "bull_breakout_20",
@@ -242,7 +247,7 @@ class BybitEntryDetector:
 
             # 3. 20-Period Breakdown (Trend-Aligned Only - Banned in Weak Trends to Avoid Traps)
             vol_ok = c["volume"] > 1.1 * c["vol_ma20"] if c["vol_ma20"] > 0 else True
-            if c["close"] < p["low20"] and vol_ok and c["ema20"] < c["ema50"] and adx >= 25.0:
+            if c["close"] < p["low20"] and vol_ok and c["ema20"] < c["ema50"] and adx >= breakout_min_adx:
                 signals.append({
                     "direction": "SHORT",
                     "setup": "bear_breakdown_20",

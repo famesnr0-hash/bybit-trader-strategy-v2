@@ -90,6 +90,8 @@ class AutonomousTradingBot:
         # Strict Symbol Whitelist & Blacklist Guard (Strictly bans 1000PEPEUSDT and unverified altcoins)
         BANNED_SYMBOLS = {"1000PEPEUSDT", "PEPEUSDT", "DOGEUSDT"}
         self.symbols = [s.strip().upper() for s in symbols if s.strip() and s.strip().upper() not in BANNED_SYMBOLS]
+        # Gold (XAUUSDT) is mandatory alongside all existing crypto pairs and prioritized first
+        self.symbols = ["XAUUSDT"] + [s for s in self.symbols if s != "XAUUSDT"]
         self.timeframe = str(timeframe)
         self.mode = mode.lower()
         self.is_testnet = (self.mode == "testnet")
@@ -329,9 +331,12 @@ class AutonomousTradingBot:
                 self.logger.info(f"[*] Dynamic Market Scanner selected {len(eval_symbols)} liquid candidates: {', '.join(eval_symbols)}")
             except Exception as se:
                 self.logger.warning(f"[!] Dynamic scanner failed ({se}), falling back to base symbols.")
-                eval_symbols = self.symbols
+                eval_symbols = list(self.symbols)
         else:
-            eval_symbols = self.symbols
+            eval_symbols = list(self.symbols)
+
+        # Ensure Gold (XAUUSDT) is ALWAYS mandatory and scanned first
+        eval_symbols = ["XAUUSDT"] + [s for s in eval_symbols if s != "XAUUSDT"]
 
         for symbol in eval_symbols:
             # Check market open status (especially for Gold / XAUUSDT)
@@ -504,10 +509,19 @@ class AutonomousTradingBot:
             for p in active_positions
         )
 
+        xau_active_or_selected = "XAUUSDT" in active_symbols
         for c in candidate_setups:
             sym = c["symbol"]
             dirn = c["direction"]
-            if sym != "XAUUSDT":
+            if sym == "XAUUSDT":
+                xau_active_or_selected = True
+            else:
+                # Reserve 1 dedicated slot for mandatory Gold (XAUUSDT) when Gold is not yet active/selected
+                max_non_gold_slots = max(0, slots_available - (0 if xau_active_or_selected else 1))
+                non_gold_selected = sum(1 for fc in filtered_candidates if fc["symbol"] != "XAUUSDT")
+                if self.risk_gate.max_open_positions >= 2 and non_gold_selected >= max_non_gold_slots:
+                    self.logger.info(f"[-] Skipping {sym} {dirn}: Keeping 1 mandatory slot reserved for Gold (XAUUSDT)")
+                    continue
                 if dirn == "LONG":
                     if has_crypto_long:
                         self.logger.info(f"[-] Skipping {sym} LONG: Directional Exposure Guard (already holding or selected a crypto LONG)")

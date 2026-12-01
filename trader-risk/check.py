@@ -138,9 +138,11 @@ class BybitRiskGate:
         if symbol in active_symbols:
             reasons.append(f"DUPLICATE POSITION: Symbol {symbol} already has an active position.")
 
-        # 3. Maximum concurrent positions
+        # 3. Maximum concurrent positions (reserve 1 slot for mandatory Gold XAUUSDT)
         if len(active_symbols) >= self.max_open_positions:
             reasons.append(f"MAX POSITIONS REACHED: Currently holding {len(active_symbols)}/{self.max_open_positions} positions.")
+        elif symbol != "XAUUSDT" and "XAUUSDT" not in active_symbols and self.max_open_positions >= 2 and len(active_symbols) >= (self.max_open_positions - 1):
+            reasons.append(f"GOLD SLOT RESERVED: Holding {len(active_symbols)}/{self.max_open_positions} crypto positions; reserving 1 mandatory slot for XAUUSDT.")
 
         # 3b. Directional Exposure Limit (Prevent holding multiple correlated crypto positions in the same direction)
         if symbol != "XAUUSDT":  # Uncorrelated commodity anchor is exempt
