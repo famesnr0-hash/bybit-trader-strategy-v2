@@ -169,20 +169,37 @@ def send_hourly_report(
     else:
         pos_text = "• <i>কোনো রানিং ট্রেড নেই (বট নতুন সেটআপ খুঁজছে...)</i>"
 
-    # Closed trades today (Compact, top 3)
-    trades_sample = recent_closed or closed_today
+    # Closed trades (Show ALL trades from last 24h / full day instead of only 3)
+    trades_sample = recent_closed if recent_closed is not None else closed_today
     if trades_sample:
+        from datetime import timedelta
+        bdt_tz = timezone(timedelta(hours=6))
         trade_lines = []
-        for t in trades_sample[:3]:
+        total_24h_pnl = 0.0
+        wins_24h = 0
+        for idx, t in enumerate(trades_sample):
             sym = t.get("symbol", "").replace("USDT", "")
             pnl = float(t.get("closedPnl", 0))
-            side = t.get("side", "").upper()
-            side_bn = "বাই" if side in ("BUY", "LONG") else "সেল"
-            icon = "লাভ ✅" if pnl > 0 else "লস ❌"
-            trade_lines.append(f"• {sym} ({side_bn}): <code>{pnl:+,.2f} USDT</code> [{icon}]")
-        closed_trades_txt = "\n\n<b>🏁 সাম্প্রতিক ট্রেডসমূহ:</b>\n" + "\n".join(trade_lines)
+            total_24h_pnl += pnl
+            if pnl > 0:
+                wins_24h += 1
+            if idx < 25:
+                closing_side = t.get("side", "").upper()
+                # In Bybit closed-pnl, closing order Sell = LONG position, Buy = SHORT position
+                pos_side_bn = "লং" if closing_side == "SELL" else ("শর্ট" if closing_side == "BUY" else closing_side)
+                ts_ms = int(t.get("updatedTime", 0) or 0)
+                time_bdt = datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc).astimezone(bdt_tz).strftime("%I:%M %p") if ts_ms else ""
+                icon = "✅" if pnl > 0 else "❌"
+                trade_lines.append(f"• {time_bdt} | <b>{sym}</b> ({pos_side_bn}): <code>{pnl:+,.2f} USDT</code> {icon}")
+        losses_24h = len(trades_sample) - wins_24h
+        extra_note = f"\n<i>(আরও {len(trades_sample) - 25}টি ট্রেড...)</i>" if len(trades_sample) > 25 else ""
+        closed_trades_txt = (
+            f"\n\n<b>🏁 গত ২৪ ঘণ্টার সকল ট্রেড ({len(trades_sample)}টি | জয়: {wins_24h}, হার: {losses_24h} | মোট: <code>{total_24h_pnl:+,.2f} USDT</code>):</b>\n"
+            + "\n".join(trade_lines)
+            + extra_note
+        )
     else:
-        closed_trades_txt = ""
+        closed_trades_txt = "\n\n<b>🏁 গত ২৪ ঘণ্টার ট্রেড:</b>\n• <i>গত ২৪ ঘণ্টায় কোনো ট্রেড ক্লোজ হয়নি।</i>"
 
     # Market Bias (Clean 1-liner in Bengali or clear text)
     bias_block = ""

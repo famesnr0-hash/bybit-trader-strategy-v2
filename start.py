@@ -58,17 +58,21 @@ def _fetch_live_metrics():
     except Exception as e:
         print(f"[!] Hourly task positions check failed: {e}")
 
-    # Fetch closed trades (recent & today)
+    # Fetch closed trades (last 24 hours & today UTC)
     closed_today = []
-    recent_closed = []
+    closed_24h = []
     try:
-        res = broker.session.get_closed_pnl(category="linear", limit=15)
+        res = broker.session.get_closed_pnl(category="linear", limit=50)
         raw_closed = res.get("result", {}).get("list", [])
         import datetime
-        today_utc = datetime.datetime.now(datetime.timezone.utc).date()
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        today_utc = now_utc.date()
+        cutoff_24h_ts = now_utc.timestamp() - (24 * 3600)
         for t in raw_closed:
-            recent_closed.append(t)
-            t_date = datetime.datetime.fromtimestamp(int(t.get("updatedTime", 0))/1000, tz=datetime.timezone.utc).date()
+            t_ts = int(t.get("updatedTime", 0)) / 1000.0
+            t_date = datetime.datetime.fromtimestamp(t_ts, tz=datetime.timezone.utc).date()
+            if t_ts >= cutoff_24h_ts:
+                closed_24h.append(t)
             if t_date == today_utc:
                 closed_today.append(t)
     except Exception as e:
@@ -92,7 +96,7 @@ def _fetch_live_metrics():
     state = risk_gate.load_risk_state()
     drawdown_pct = float(state.get("drawdown_pct", 0.0))
 
-    return equity, wallet_bal, drawdown_pct, positions, today_realized_pnl, closed_today, recent_closed, prices
+    return equity, wallet_bal, drawdown_pct, positions, today_realized_pnl, closed_today, closed_24h, prices
 
 
 def run_bot_loop():
