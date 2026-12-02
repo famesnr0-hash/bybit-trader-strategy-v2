@@ -300,7 +300,7 @@ def check_and_notify_advisories(broker, send_telegram: bool = True, execute_acti
             is_long = side.upper() in ("BUY", "LONG")
 
             try:
-                if aid == 1 and conf >= 70.0 and cur_r >= 0.7:
+                if aid == 1 and conf >= 75.0 and cur_r >= 0.8:
                     needs_be = (current_sl == 0.0) or (is_long and current_sl < entry) or (not is_long and current_sl > entry)
                     if needs_be:
                         res_be = broker.set_breakeven_or_trailing(sym, stop_loss=entry)
@@ -308,22 +308,10 @@ def check_and_notify_advisories(broker, send_telegram: bool = True, execute_acti
                             executed_note = f"✅ EXECUTED: SL moved to Breakeven (${entry:,.4f})"
                             logger.info(f"[V2 ACTIVE AI] {sym}: {executed_note}")
 
-                elif aid == 2 and conf >= 72.0 and cur_r >= 1.2 and sym not in _partial_taken_symbols:
-                    partial_qty = size * 0.5
-                    res_part = broker.close_position(sym, qty=partial_qty)
-                    if res_part.get("success"):
-                        _partial_taken_symbols.add(sym)
-                        # Also secure remaining 50% at breakeven
-                        needs_be = (current_sl == 0.0) or (is_long and current_sl < entry) or (not is_long and current_sl > entry)
-                        if needs_be:
-                            broker.set_breakeven_or_trailing(sym, stop_loss=entry)
-                        executed_note = f"✅ EXECUTED: Took 50% Partial Profit ({res_part.get('closedQty')}) & SL -> Breakeven"
-                        logger.info(f"[V2 ACTIVE AI] {sym}: {executed_note}")
-
-                elif aid == 3 and conf >= 72.0 and cur_r <= -0.5:
+                elif aid == 3 and conf >= 88.0 and cur_r <= -0.70:
                     res_exit = broker.close_position(sym)
                     if res_exit.get("success"):
-                        executed_note = f"✅ EXECUTED: Early Reversal Exit ({res_exit.get('closedQty')}) at {cur_r:+.2f}R"
+                        executed_note = f"✅ EXECUTED: High-Confidence Early Reversal Exit ({res_exit.get('closedQty')}) at {cur_r:+.2f}R"
                         logger.info(f"[V2 ACTIVE AI] {sym}: {executed_note}")
             except Exception as exec_ex:
                 logger.warning(f"[V2 ACTIVE AI] Execution error for {sym}: {exec_ex}")
