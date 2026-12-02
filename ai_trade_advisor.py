@@ -67,13 +67,12 @@ def _load_model():
     return _model
 
 
-def compute_features(klines_list, entry_price: float, side_str: str, bars_held: int = 4):
-    """Computes the 9 features matching the XGBoost training schema."""
+def compute_features(klines_list, entry_price: float, side_str: str, symbol: str = "", bars_held: int = 4):
+    """Computes the 12 features matching the upgraded XGBoost V2 training schema."""
     if not klines_list or len(klines_list) < 25:
         return None
         
     rows = []
-    # Bybit klines are newest first or oldest first? In Bybit REST, they are newest first
     raw = list(klines_list)
     if int(raw[0][0]) > int(raw[-1][0]):
         raw.reverse()
@@ -89,8 +88,9 @@ def compute_features(klines_list, entry_price: float, side_str: str, bars_held: 
         
     df = pd.DataFrame(rows)
     
-    # EMA 20
+    # EMA 20 & EMA 50
     df["ema20"] = df["close"].ewm(span=20, adjust=False).mean()
+    df["ema50"] = df["close"].ewm(span=50, adjust=False).mean()
     
     # ATR 14
     tr1 = df["high"] - df["low"]
@@ -99,10 +99,21 @@ def compute_features(klines_list, entry_price: float, side_str: str, bars_held: 
     df["tr"] = np.maximum(tr1, np.maximum(tr2, tr3))
     df["atr14"] = df["tr"].rolling(14).mean()
 
+    # Wilder ADX 14
+    up = df["high"] - df["high"].shift(1)
+    dn = df["low"].shift(1) - df["low"]
+    pdm = np.where((up > dn) & (up > 0), up, 0.0)
+    ndm = np.where((dn > up) & (dn > 0), dn, 0.0)
+    trs = df["tr"].ewm(alpha=1/14, adjust=False).mean()
+    pdi = 100.0 * (pd.Series(pdm, index=df.index).ewm(alpha=1/14, adjust=False).mean() / (trs + 1e-9))
+    ndi = 100.0 * (pd.Series(ndm, index=df.index).ewm(alpha=1/14, adjust=False).mean() / (trs + 1e-9))
+    dx = 100.0 * ((pdi - ndi).abs() / (pdi + ndi + 1e-9))
+    df["adx14"] = dx.ewm(alpha=1/14, adjust=False).mean()
+
     # RSI 14 & Momentum Delta
     delta = df["close"].diff()
-    gain = (delta.where(delta > 0, 0)).rolling(14).mean()
-    loss = (-delta.where(delta < 0, 0)).rolling(14).mean()
+    gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=1/14, adjust=False).mean()
     rs = gain / (loss + 1e-9)
     df["rsi"] = 100 - (100 / (1 + rs))
     df["rsi_delta"] = df["rsi"] - df["rsi"].shift(3)
@@ -111,13 +122,14 @@ def compute_features(klines_list, entry_price: float, side_str: str, bars_held: 
     df["vol_sma20"] = df["volume"].rolling(20).mean()
     df["vol_ratio"] = df["volume"] / (df["vol_sma20"] + 1e-9)
 
-    # Wicks
+    # Wicks & EMA spread
     upper_wick = df["high"] - np.maximum(df["open"], df["close"])
     lower_wick = np.minimum(df["open"], df["close"]) - df["low"]
     candle_range = df["high"] - df["low"] + 1e-9
     df["upper_wick_ratio"] = upper_wick / candle_range
     df["lower_wick_ratio"] = lower_wick / candle_range
     df["ema_dist_atr"] = (df["close"] - df["ema20"]) / (df["atr14"] + 1e-9)
+    df["ema_spread_pct"] = (df["ema20"] - df["ema50"]).abs() / (df["ema50"] + 1e-9) * 100.0
 
     latest = df.iloc[-1]
     side = 1 if side_str.upper() in ("BUY", "LONG") else -1
@@ -136,16 +148,18 @@ def compute_features(klines_list, entry_price: float, side_str: str, bars_held: 
         "lower_wick_ratio": float(latest["lower_wick_ratio"]) if not np.isnan(latest["lower_wick_ratio"]) else 0.0,
         "ema_dist_atr": float(latest["ema_dist_atr"]) if not np.isnan(latest["ema_dist_atr"]) else 0.0,
         "side": side,
+        "adx14": float(latest["adx14"]) if not np.isnan(latest["adx14"]) else 20.0,
+        "ema_spread_pct": float(latest["ema_spread_pct"]) if not np.isnan(latest["ema_spread_pct"]) else 0.2,
+        "is_gold": 1 if symbol.upper() == "XAUUSDT" else 0,
     }
     return features
 
 
 def evaluate_open_position(symbol: str, side_str: str, entry_price: float, current_price: float, klines_list: list = None, bars_held: int = 4):
     """Evaluates an active position and returns AI decision, confidence, and rationale."""
-    features = compute_features(klines_list, entry_price, side_str, bars_held=bars_held) if klines_list else None
+    features = compute_features(klines_list, entry_price, side_str, symbol=symbol, bars_held=bars_held) if klines_list else None
     
     if features is None:
-        # Fallback based on basic R-multiple if klines not available
         side = 1 if side_str.upper() in ("BUY", "LONG") else -1
         est_atr = entry_price * 0.008
         cur_r = side * (current_price - entry_price) / max(1.5 * est_atr, 1e-5)
@@ -159,13 +173,20 @@ def evaluate_open_position(symbol: str, side_str: str, entry_price: float, curre
             "lower_wick_ratio": 0.1,
             "ema_dist_atr": 0.5,
             "side": side,
+            "adx14": 20.0,
+            "ema_spread_pct": 0.2,
+            "is_gold": 1 if symbol.upper() == "XAUUSDT" else 0,
         }
 
     model = _load_model()
     cur_r = features["cur_r"]
     
     if model is not None:
-        feature_order = ["cur_r", "bars_held", "rsi", "rsi_delta", "vol_ratio", "upper_wick_ratio", "lower_wick_ratio", "ema_dist_atr", "side"]
+        feature_order = [
+            "cur_r", "bars_held", "rsi", "rsi_delta", "vol_ratio",
+            "upper_wick_ratio", "lower_wick_ratio", "ema_dist_atr", "side",
+            "adx14", "ema_spread_pct", "is_gold"
+        ]
         sample = np.array([[features[k] for k in feature_order]], dtype=float)
         if _model_type == "booster":
             import xgboost as xgb
